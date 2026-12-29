@@ -6,20 +6,21 @@ permissions:
 
 jobs:
   test:
+    name: Test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-latest
             target: macos-arm64
             sha256: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
           - os: ubuntu-24.04
             target: linux-x86_64
             sha256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Install native dependencies
@@ -40,3 +41,4 @@ jobs:
           tar -xzf "$archive" -C toolchain
           echo "$RUNNER_TEMP/toolchain" >> "$GITHUB_PATH"
       - run: make test
+      - run: git diff --exit-code -- package.lock

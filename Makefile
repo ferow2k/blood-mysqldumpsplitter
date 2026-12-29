@@ -1,12 +1,15 @@
 BLOOD ?= blood
 PYTHON ?= python3
 
-.PHONY: build check test clean
+.PHONY: build deps check test clean
 
-build:
+build: deps
 	$(BLOOD) build --frozen --release -o mysqldumpsplitter
 
-check:
+deps:
+	$(BLOOD) pkg fetch
+
+check: deps
 	$(BLOOD) check --frozen
 	$(BLOOD) lint --frozen
 
