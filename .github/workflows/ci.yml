@@ -1,0 +1,42 @@
+name: Build and test
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos-arm64
+            sha256: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            sha256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native dependencies
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            brew install libdeflate
+          else
+            sudo apt-get update
+            sudo apt-get install -y clang libdeflate-dev zlib1g-dev
+          fi
+      - name: Install Blood 0.0.26
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=blood-0.0.26-${{ matrix.target }}.tar.gz
+          curl --fail --location --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v0.0.26/$archive"
+          echo "${{ matrix.sha256 }}  $archive" | shasum -a 256 -c -
+          mkdir toolchain
+          tar -xzf "$archive" -C toolchain
+          echo "$RUNNER_TEMP/toolchain" >> "$GITHUB_PATH"
+      - run: make test

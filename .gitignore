@@ -1,0 +1,17 @@
+# Build outputs and local caches
+/mysqldumpsplitter
+/.blood/
+*.o
+*.dSYM/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Local database dumps, extraction output and configuration
+/out/
+*.sql
+*.sql.*
+*.part.*
+*.conf
+.env
+.env.*

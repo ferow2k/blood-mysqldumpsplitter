@@ -1,0 +1,14 @@
+Package {
+    name: "mysqldumpsplitter"
+    version: "0.1.0"
+    entry: "mysqldumpsplitter.main"
+    ffi: Ffi {
+        symbols: ["dump_*"]
+        common: Link {
+            c_sources: ["native/streams.c", "native/gzip.c"]
+            libs: ["deflate", "z", "pthread"]
+        }
+        macos: Link { ld_flags: ["-L/opt/homebrew/lib"] }
+    }
+    deps: [Dep { name: "regex", source: .Blood }]
+}

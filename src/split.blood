@@ -1,0 +1,138 @@
+namespace mysqldumpsplitter
+
+priv struct State {
+    db: str = ""
+    active: str = ""
+    count: u64 = 0
+    preamble: bool = true
+    header: std.bytes.Bytes
+}
+
+priv fn write(data: [u8]) needs { Streams } fails { Problem } {
+    if Streams.write(data) != 0 { fail Problem { message: "Output write failed" } }
+}
+
+priv fn close_output(mut s: State) needs { Streams } fails { Problem } {
+    if !s.active.is_empty() {
+        if Streams.publish() != 0 { fail Problem { message: "Cannot publish ${s.active}: file already exists or compression/write failed" } }
+        s.active = ""
+        s.count += 1
+    }
+}
+
+priv fn identifier(line: str, prefix: str) -> str fails { Problem } {
+    let text = line.trim()
+    if text.len() <= prefix.len() + 1 || !text.ends_with("`") {
+        fail Problem { message: "Malformed dump marker" }
+    }
+    let name = text[prefix.len()..text.len() - 1].clone()
+    name.replace("``", "`")
+}
+
+priv fn section(mut s: State, o: Options, re: regex.Matcher, is_db: bool, name: str)
+    needs { Streams, std.sys.Stdio } fails { Problem } {
+    s.preamble = false
+    if is_db { s.db = name.clone() }
+    if o.mode == "DESCRIBE" {
+        let text = if is_db { "-------------------------------\n$name\n" } else { "\t\t$name\n" }
+        std.sys.Stdio.write_out(text) ?? fail Problem { message: "Cannot write listing" }
+        return
+    }
+    let databases = o.mode == "DB" || o.mode == "ALLDBS"
+    if databases && !is_db { return }
+    close_output(mut s)?
+    if s.count > 0 && (o.mode == "TABLE" || o.mode == "DB") { return }
+    if databases != is_db { return }
+    let selected = match o.mode {
+        "DB" | "TABLE" => name == o.pattern,
+        "REGEXP" => regex.is_match(re, name),
+        "DBTABLE" => s.db == o.db && regex.is_match(re, name),
+        _ => true,
+    }
+    if !selected { return }
+    if name.contains("/") || name.contains("\\") || name == "." || name == ".." {
+        fail Problem { message: "Unsafe output name: $name" }
+    }
+    let ext = suffix(o.output)?
+    s.active = std.path.join(o.dir, "$name$ext")
+    if Streams.open(s.active, o.output, 1, o.level) != 0 { fail Problem { message: "Cannot open ${s.active} using ${o.output}" } }
+    write(s.header.view_of())?
+}
+
+// Only short marker candidates are decoded. INSERT payloads may contain arbitrary bytes.
+priv fn piece(mut s: State, o: Options, re: regex.Matcher, data: [u8], start: bool)
+    needs { Streams, std.sys.Stdio } fails { Problem } {
+    if start && data.len() <= 4096 && std.bytes.starts_with(data, "-- ") {
+        let db = "-- Current Database: `"
+        let table = "-- Table structure for table `"
+        let is_db = std.bytes.starts_with(data, db)
+        if is_db || std.bytes.starts_with(data, table) {
+            let line = std.text.from_utf8_slice(data) ?? fail Problem { message: "Expected UTF-8 identifier" }
+            let name = identifier(line, if is_db { db } else { table })?
+            section(mut s, o, re, is_db, name)?
+        }
+    }
+    if s.preamble && o.mode != "DESCRIBE" {
+        if s.header.len() + data.len() > 1048576 { fail Problem { message: "No dump marker in first MiB; use mysqldump with comments" } }
+        s.header.push_bytes(data)
+    } else if !s.active.is_empty() {
+        write(data)?
+    }
+}
+
+priv fn run(o: Options) needs { Streams, std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let pattern = if o.mode == "REGEXP" || o.mode == "DBTABLE" { "^(${o.pattern})" } else { "^" }
+    let re = regex.Matcher.compile(pattern, regex.CompileOptions {}) ?? fail Problem { message: "Invalid regex: $pattern" }
+    defer Streams.cleanup()
+    if Streams.open(o.source, o.input, 0, 0) != 0 { fail Problem { message: "Cannot open ${o.source} using ${o.input}" } }
+    if o.mode != "DESCRIBE" {
+        std.sys.Fs.make_dir_all(o.dir) ?? fail Problem { message: "Cannot create ${o.dir}" }
+    }
+    let s = State { header: std.bytes.Bytes.new() }
+    let buf: Vec<u8> = Vec.filled(262144, 0)
+    let carry = std.bytes.Bytes.new()
+    let start = true
+    let single = o.mode == "TABLE" || o.mode == "DB"
+    while true {
+        let n = Streams.read(mut buf.items.slice_mut(0, buf.len()))
+        if n < 0 { fail Problem { message: "Input read failed" } }
+        if n == 0 { break }
+        let end = n.to_u64()
+        let pos: u64 = 0
+        while pos < end {
+            let nl = std.bytes.find_byte(buf, pos, end, '\n')
+            let next = if nl == end { end } else { nl + 1 }
+            let part = buf[pos..next]
+            if !carry.is_empty() || (start && nl == end && part.len() <= 4096) {
+                carry.push_bytes(part)
+                if nl < end || carry.len() > 4096 {
+                    piece(mut s, o, re, carry.view_of(), true)?
+                    carry.clear()
+                }
+            } else {
+                piece(mut s, o, re, part, start)?
+            }
+            // A subsequent marker closed and published the selected section.
+            // Cleanup closes the source without consuming the rest of the dump.
+            if single && s.count > 0 {
+                std.sys.Stdio.eprintln("Extracted 1 file to ${o.dir}")
+                return
+            }
+            start = nl < end
+            pos = next
+        }
+    }
+    if !carry.is_empty() { piece(mut s, o, re, carry.view_of(), true)? }
+    if Streams.end_input() != 0 { fail Problem { message: "Decompression failed" } }
+    close_output(mut s)?
+    if s.preamble { fail Problem { message: "No mysqldump markers found" } }
+    if o.mode != "DESCRIBE" {
+        if s.count == 0 { fail Problem { message: "No matching sections" } }
+        std.sys.Stdio.eprintln("Extracted ${s.count} file(s) to ${o.dir}")
+    }
+}
+
+test "quoted identifier with escaped backtick and CRLF" {
+    let prefix = "-- Table structure for table `"
+    assert identifier("-- Table structure for table `order``details`\r\n", prefix)? == "order`details"
+}

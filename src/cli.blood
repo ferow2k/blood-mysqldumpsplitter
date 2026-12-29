@@ -1,0 +1,118 @@
+namespace mysqldumpsplitter
+
+priv struct Problem { message: str }
+
+priv struct Options {
+    source: str = ""
+    mode: str = ""
+    pattern: str = ""
+    db: str = ""
+    dir: str = "out"
+    input: str = ""
+    output: str = "gzip"
+    level: i32 = 6
+}
+
+priv fn usage() -> str {
+    std.text.join([
+        "mysqldumpsplitter -S FILE (--desc | -E MODE) [options]",
+        "  -S --source FILE       dump path or - for stdin",
+        "  -E --extract MODE      DB, TABLE, ALLDBS, ALLTABLES, REGEXP, DBTABLE",
+        "  -M --match_str VALUE   name, prefix regex, or database.regex (database.* for all)",
+        "  TABLE stops after the first matching table; use DBTABLE for a specific database.",
+        "  -O --output_dir DIR    default: out",
+        "  -D --decompression     none, gzip, pigz, bzip2, xz, pxz (default: by suffix)",
+        "  -C --compression       same choices (default: gzip)",
+        "     --fast              gzip output level 1 instead of 6 (larger files)",
+        "     --config FILE       KEY=value settings",
+    ], "\n")
+}
+
+priv fn option(mut o: Options, key: str, val: str) fails { Problem } {
+    match key {
+        "-S" | "--source" | "SOURCE" => { o.source = val.clone() },
+        "-E" | "--extract" | "EXTRACT" => { o.mode = std.text.ascii_upper_str(val) },
+        "-M" | "--match_str" | "MATCH_STR" => { o.pattern = val.clone() },
+        "-O" | "--output_dir" | "OUTPUT_DIR" => { o.dir = val.clone() },
+        "-C" | "--compression" | "COMPRESSION" => { o.output = val.clone() },
+        "-D" | "--decompression" | "DECOMPRESSION" => { o.input = val.clone() },
+        _ => fail Problem { message: "Unknown option: $key" },
+    }
+}
+
+priv fn suffix(codec: str) -> str fails { Problem } {
+    match codec {
+        "none" => ".sql",
+        "gzip" | "pigz" => ".sql.gz",
+        "bzip2" => ".sql.bz2",
+        "xz" | "pxz" => ".sql.xz",
+        _ => fail Problem { message: "Unknown codec: $codec" },
+    }
+}
+
+priv fn parse(args: Vec<str>) -> Options needs { std.sys.Fs } fails { Problem } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let key = args[i]
+        i += 1
+        if key == "--fast" {
+            o.level = 1
+            continue
+        }
+        if key == "--desc" {
+            o.mode = "DESCRIBE"
+            continue
+        }
+        if i == args.len() { fail Problem { message: "Missing value for $key" } }
+        let val = args[i]
+        i += 1
+        if key == "--config" {
+            let settings = std.sys.Fs.read_text(val) ?? fail Problem { message: "Cannot read config: $val" }
+            for raw in settings.lines() {
+                let line = raw.trim()
+                if line.is_empty() || line.starts_with("#") { continue }
+                let pos = line.find("=") ?? fail Problem { message: "Expected KEY=value in $val" }
+                let v = line[pos + 1..line.len()].trim()
+                let quoted = v.len() >= 2 && ((v.starts_with("'") && v.ends_with("'")) || (v.starts_with("\"") && v.ends_with("\"")))
+                let k = line[0..pos].clone()
+                let value = if quoted { v[1..v.len() - 1].clone() } else { v.clone() }
+                option(mut o, k.trim(), value)?
+            }
+        } else {
+            option(mut o, key, val)?
+        }
+    }
+    if o.source.is_empty() || o.dir.is_empty() { fail Problem { message: "Expected a source and output directory" } }
+    if o.input.is_empty() {
+        o.input = if o.source.ends_with(".gz") { "gzip" } else if o.source.ends_with(".bz2") { "bzip2" } else if o.source.ends_with(".xz") { "xz" } else { "none" }
+    }
+    let _ = suffix(o.input)?
+    let _ = suffix(o.output)?
+    if o.level == 1 && o.output != "gzip" { fail Problem { message: "--fast requires gzip output" } }
+    if o.mode == "DBTABLES" { o.mode = "DBTABLE" }
+    match o.mode {
+        "ALLTABLES" | "ALLDBS" | "DESCRIBE" => (),
+        "DB" | "TABLE" | "REGEXP" | "DBTABLE" => {
+            if o.pattern.is_empty() { fail Problem { message: "Missing --match_str" } }
+        },
+        _ => fail Problem { message: "Expected --desc or a valid --extract mode" },
+    }
+    if o.mode == "DBTABLE" {
+        let dot = o.pattern.find(".") ?? fail Problem { message: "Expected database.pattern" }
+        o.db = o.pattern[0..dot].clone()
+        o.pattern = o.pattern[dot + 1..o.pattern.len()].clone()
+        if o.db.is_empty() || o.pattern.is_empty() { fail Problem { message: "Expected database.pattern" } }
+        if o.pattern == "*" { o.pattern = ".*" }
+    }
+    o
+}
+
+test "DBTABLE preserves dots in the regex" {
+    provide { std.sys.MemFs } {
+        let o = parse(["-S", "in.sql.bz2", "-E", "DBTABLE", "-M", "shop.item.*"])?
+        assert o.db == "shop"
+        assert o.pattern == "item.*"
+        assert o.input == "bzip2"
+    }
+}
