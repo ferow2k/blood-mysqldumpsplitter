@@ -1,5 +1,9 @@
-name: Build and test
-on: [push, pull_request]
+name: Build, test and release
+on:
+  push:
+    branches: ['**']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  pull_request:
 
 permissions:
   contents: read
@@ -42,3 +46,42 @@ jobs:
           echo "$RUNNER_TEMP/toolchain" >> "$GITHUB_PATH"
       - run: make test
       - run: git diff --exit-code -- package.lock
+      - name: Package and smoke-test the tested binary
+        run: |
+          archive=mysqldumpsplitter-${{ matrix.target }}.tar.gz
+          tar -czf "$archive" mysqldumpsplitter README.md LICENSE
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/unpacked"
+          "$RUNNER_TEMP/unpacked/mysqldumpsplitter" --help
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: binary-${{ matrix.target }}
+          path: mysqldumpsplitter-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: test
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: dist
+      - name: Checksum and publish both archives
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archives=(mysqldumpsplitter-linux-x86_64.tar.gz mysqldumpsplitter-macos-arm64.tar.gz)
+          sha256sum "${archives[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --title "MySQL Dump Splitter $GITHUB_REF_NAME" \
+            --notes 'Requires libdeflate and zlib. See the included README for installation instructions.' \
+            SHA256SUMS "${archives[@]}"

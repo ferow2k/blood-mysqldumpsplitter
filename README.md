@@ -42,7 +42,23 @@ The main extraction flags carry over, but output and configuration differ:
 | Configuration | Sources a shell file | Reads literal `KEY=value` settings |
 | Gzip | Runs an external command | Uses zlib and parallel libdeflate compression |
 
-## Build
+## Install a release
+
+Download the archive for Apple Silicon (`macos-arm64`) or x86-64 Linux
+(`linux-x86_64`) and `SHA256SUMS` from [GitHub Releases](https://github.com/ferow2k/blood-mysqldumpsplitter/releases).
+The binaries require zlib and libdeflate, but not the Blood compiler.
+On macOS install `brew install libdeflate`; on Ubuntu 24.04 use
+`sudo apt install libdeflate0 zlib1g`.
+
+```sh
+archive=mysqldumpsplitter-macos-arm64.tar.gz  # or mysqldumpsplitter-linux-x86_64.tar.gz
+grep -F "  $archive" SHA256SUMS | shasum -a 256 -c -
+mkdir -p splitter
+tar -xzf "$archive" -C splitter
+./splitter/mysqldumpsplitter --help
+```
+
+## Build from source
 
 Install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
 and put `blood` on your `PATH`. You also need Make, Clang, zlib and libdeflate.
@@ -144,6 +160,20 @@ Blood and CLI tests. See [benchmarks](benchmarks/README.md) to compare builds.
 | `native/streams.c` | POSIX I/O, decompression, subprocesses and publication |
 | `native/gzip.c` | Ordered parallel gzip output using up to eight 512 KiB blocks |
 | `tests/` | End-to-end tests using generated dumps |
+
+## Publishing a release
+
+After committing the version bump in `package.blood`, push a matching
+`vMAJOR.MINOR.PATCH` tag on that commit. For example:
+
+```sh
+git tag -a v0.1.0 -m "Release v0.1.0"
+git push origin v0.1.0
+```
+
+GitHub Actions publishes a release with generated notes, both tested archives
+and `SHA256SUMS` only after both platform jobs succeed. Branch pushes and
+pull requests do not publish releases.
 
 ## License
 
